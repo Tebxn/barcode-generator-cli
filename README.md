@@ -1,127 +1,139 @@
 # Barcode Generator CLI
 
-`barcode-generator-cli` is a .NET 10 console application that creates EAN-13 barcode images as PNG files.
+`barcode-generator-cli` is a Windows-focused .NET 10 console app that generates PNG barcode images.
 
-## What It Does
+## Features
 
-- Prompts the user in English for a code.
-- Accepts numeric input only.
-- Accepts either 12 digits or 13 digits.
-- Calculates the EAN-13 check digit when the input has 12 digits.
-- Accepts 13-digit numeric input as entered, including values whose checksum would be invalid in standard EAN-13.
-- Generates a retail-style EAN-13 PNG with quiet zones, guard bars, and the barcode digits shown in standard positions below the symbol.
-- Saves images to `%USERPROFILE%\Documents\barcode-images`.
-- Prints clear success or failure feedback in the console.
-
-## Technical Notes
-
-- Target framework: `.NET 10`
-- Barcode package: `ZXing.Net.Bindings.SkiaSharp`
-- Encoding: application code builds the 95-module EAN-13 body so this CLI can accept its 13-digit checksum exception while still computing 12-digit check digits
-- Image rendering: `SkiaSharp` with a custom module-based renderer for the final PNG
-- Human-readable text: prefers `OCR-B` when the font is available; otherwise falls back to a common sans-serif system font
-- The application keeps `Program.cs` thin and separates EAN-13 logic from image generation logic.
-
-## Project Structure
-
-```text
-src/
-  Application/
-    BarcodeConsoleApplication.cs
-  Models/
-    Ean13ProcessResult.cs
-  Services/
-    BarcodeImageGenerator.cs
-    Ean13Service.cs
-    OutputDirectoryProvider.cs
-  Program.cs
-  BarcodeGenerator.Cli.csproj
-```
+- Supports `EAN-13` and `Code 128`
+- Prompts for a barcode format first, then asks for the code or text
+- Renders EAN-13 with a custom standards-based layout, including guard bars, quiet zones, and human-readable digits
+- Renders real Code 128 barcodes through `ZXing.Net.Bindings.SkiaSharp`
+- Saves output to `%USERPROFILE%\Documents\barcode-images`
+- Uses filesystem-safe output names for generated files
 
 ## Requirements
 
 - Windows
-- .NET 10 SDK installed
+- .NET 10 SDK
+
+## Project Layout
+
+```text
+src/
+  Application/
+  Models/
+  Services/
+  Program.cs
+  BarcodeGenerator.Cli.csproj
+tests/
+  BarcodeGeneratorCli.Tests/
+artifacts/
+  single-exe/
+```
 
 ## Build
-
-Run the build from the repository root:
 
 ```powershell
 dotnet build .\src\BarcodeGenerator.Cli.csproj
 ```
 
-## Test
-
-Run the unit tests from the repository root:
-
-```powershell
-dotnet test .\tests\BarcodeGeneratorCli.Tests\BarcodeGeneratorCli.Tests.csproj
-```
-
 ## Run
-
-Run the application:
 
 ```powershell
 dotnet run --project .\src\BarcodeGenerator.Cli.csproj
 ```
 
-The console prompt is:
+The app is interactive only. It does not accept the barcode value as a command-line argument.
+
+## Usage Flow
+
+When the app starts, it prompts for a format:
 
 ```text
-Enter the code to generate the EAN-13 barcode:
+Barcode generator
+Choose a format, enter a value, or q to quit.
+Select barcode format:
+1. EAN-13
+2. Code 128
+Format:
 ```
 
-The application currently reads the barcode value from interactive console input only. It does not accept the code as a command-line argument.
+After selecting a format:
+
+- `EAN-13` prompts with `Code:`
+- `Code 128` prompts with `Text:`
+- Enter `q`, `quit`, or `exit` at either prompt to close the app
 
 ## Input Rules
 
-- `12 digits`: the application calculates the EAN-13 check digit and generates the barcode.
-- `13 digits`: the application generates the barcode exactly as entered, even if the checksum is not valid by the EAN-13 standard.
-- When a 13-digit value is accepted through this non-standard checksum exception, the console prints a warning before the success message.
-- Non-numeric input fails.
-- Any length other than 12 or 13 digits fails.
+### EAN-13
 
-This checksum exception is intentional for this application only. Standard EAN-13 requires the 13th digit to match the checksum calculated from the first 12 digits.
+- Accepts `12` or `13` digits only
+- For `12` digits, the app calculates the check digit and generates the full 13-digit code
+- For `13` digits, the app generates the barcode exactly as entered
+- If a 13-digit value has an invalid checksum, the app still accepts it and prints a warning
+
+Example:
+
+```text
+Input: 590123412345
+Generated code: 5901234123457
+```
+
+### Code 128
+
+- Accepts printable ASCII characters only
+- Trims leading and trailing whitespace before generation
+- Rejects control characters and non-ASCII characters
+
+Example:
+
+```text
+Input: ABC-123!?
+```
 
 ## Output
 
-- Output folder: `Documents\barcode-images`
-- File name pattern: `ean13-{code}-{timestamp}.png`
-- For an invalid-checksum 13-digit input accepted under the exception policy, the console also writes:
+- Output folder: `%USERPROFILE%\Documents\barcode-images`
+- EAN-13 file pattern: `ean13-{code}-{timestamp}.png`
+- Code 128 file pattern: `code128-{sanitized-text}-{timestamp}.png`
+- Code 128 filenames replace unsafe characters with `-` and may be shortened for safety
+
+Example success messages:
+
+```text
+Success: EAN-13 barcode generated for 5901234123457.
+Saved to: C:\Users\you\Documents\barcode-images\ean13-5901234123457-20260407-120000.png
+```
+
+```text
+Success: Code 128 barcode generated for ABC-123!?.
+Saved to: C:\Users\you\Documents\barcode-images\code128-ABC-123-20260407-120000.png
+```
+
+If an EAN-13 checksum is invalid but accepted, the app also prints:
 
 ```text
 Warning: The supplied 13-digit code does not have a valid EAN-13 checksum and was accepted under the non-standard checksum exception policy.
 ```
 
-## Example
+## Tests
 
-Input:
-
-```text
-590123412345
+```powershell
+dotnet test .\tests\BarcodeGeneratorCli.Tests\BarcodeGeneratorCli.Tests.csproj
 ```
 
-Generated EAN-13 code:
+The tests cover:
 
-```text
-5901234123457
+- EAN-13 validation and check digit handling
+- Code 128 input validation
+- Interactive console flow
+- PNG rendering and output filename behavior
+
+## Publish a Single-File Windows Build
+
+```powershell
+dotnet publish .\src\BarcodeGenerator.Cli.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o .\artifacts\single-exe
 ```
 
-13-digit examples accepted by this application, including checksum exceptions:
-
-```text
-5067909540101
-5067909540102
-5067909540201
-```
-
-## Error Handling
-
-The application returns clear messages for:
-
-- missing input
-- non-numeric input
-- invalid input length
-- unexpected file generation errors
+The published Windows executable is written to `artifacts\single-exe`.

@@ -5,30 +5,32 @@ namespace BarcodeGeneratorCli.Application;
 
 public sealed class BarcodeConsoleApplication
 {
-    private readonly Ean13Service _ean13Service;
-    private readonly Func<string, string> _generateBarcode;
+    private static readonly string[] ExitCommands = ["q", "quit", "exit"];
+
+    private readonly IReadOnlyList<IBarcodeInputHandler> _inputHandlers;
+    private readonly Func<BarcodeKind, string, string> _generateBarcode;
     private readonly TextReader _input;
     private readonly TextWriter _output;
 
     public BarcodeConsoleApplication(
-        Ean13Service ean13Service,
+        IEnumerable<IBarcodeInputHandler> inputHandlers,
         BarcodeImageGenerator barcodeImageGenerator,
         OutputDirectoryProvider outputDirectoryProvider)
         : this(
-            ean13Service,
-            code => barcodeImageGenerator.Generate(code, outputDirectoryProvider.GetOutputDirectory()),
+            inputHandlers,
+            (kind, code) => barcodeImageGenerator.Generate(kind, code, outputDirectoryProvider.GetOutputDirectory()),
             Console.In,
             Console.Out)
     {
     }
 
     public BarcodeConsoleApplication(
-        Ean13Service ean13Service,
-        Func<string, string> generateBarcode,
+        IEnumerable<IBarcodeInputHandler> inputHandlers,
+        Func<BarcodeKind, string, string> generateBarcode,
         TextReader input,
         TextWriter output)
     {
-        _ean13Service = ean13Service;
+        _inputHandlers = inputHandlers.OrderBy(handler => (int)handler.Kind).ToArray();
         _generateBarcode = generateBarcode;
         _input = input;
         _output = output;
@@ -36,33 +38,100 @@ public sealed class BarcodeConsoleApplication
 
     public int Run()
     {
-        _output.Write("Enter the code to generate the EAN-13 barcode: ");
-        var rawInput = _input.ReadLine();
+        _output.WriteLine("Barcode generator");
+        _output.WriteLine("Choose a format, enter a value, or q to quit.");
 
-        var result = _ean13Service.Process(rawInput);
-        if (!result.IsSuccess)
+        while (true)
         {
-            _output.WriteLine($"Failed: {result.Message}");
-            return 1;
-        }
-
-        try
-        {
-            var imagePath = _generateBarcode(result.Code!);
-
-            if (!string.IsNullOrWhiteSpace(result.WarningMessage))
+            var selectedHandler = PromptForFormat();
+            if (selectedHandler is null)
             {
-                _output.WriteLine(result.WarningMessage);
+                return 0;
             }
 
-            _output.WriteLine($"Success: Barcode generated for {result.Code}.");
-            _output.WriteLine($"Saved to: {imagePath}");
-            return 0;
+            _output.Write($"{selectedHandler.InputLabel}: ");
+            var rawInput = _input.ReadLine();
+
+            if (rawInput is null)
+            {
+                _output.WriteLine();
+                return 0;
+            }
+
+            if (IsExitCommand(rawInput))
+            {
+                return 0;
+            }
+
+            var result = selectedHandler.Process(rawInput);
+            if (!result.IsSuccess)
+            {
+                _output.WriteLine($"Failed: {result.Message}");
+                continue;
+            }
+
+            try
+            {
+                var imagePath = _generateBarcode(selectedHandler.Kind, result.Value!);
+
+                if (!string.IsNullOrWhiteSpace(result.WarningMessage))
+                {
+                    _output.WriteLine(result.WarningMessage);
+                }
+
+                _output.WriteLine($"Success: {selectedHandler.DisplayName} barcode generated for {result.Value}.");
+                _output.WriteLine($"Saved to: {imagePath}");
+                _output.WriteLine();
+            }
+            catch (Exception exception)
+            {
+                _output.WriteLine($"Failed: {exception.Message}");
+                _output.WriteLine();
+            }
         }
-        catch (Exception exception)
+    }
+
+    private IBarcodeInputHandler? PromptForFormat()
+    {
+        while (true)
         {
-            _output.WriteLine($"Failed: {exception.Message}");
-            return 1;
+            _output.WriteLine("Select barcode format:");
+
+            foreach (var handler in _inputHandlers)
+            {
+                _output.WriteLine($"{(int)handler.Kind}. {handler.DisplayName}");
+            }
+
+            _output.Write("Format: ");
+            var selection = _input.ReadLine();
+
+            if (selection is null)
+            {
+                _output.WriteLine();
+                return null;
+            }
+
+            if (IsExitCommand(selection))
+            {
+                return null;
+            }
+
+            if (int.TryParse(selection.Trim(), out var selectedValue))
+            {
+                var selectedHandler = _inputHandlers.FirstOrDefault(handler => (int)handler.Kind == selectedValue);
+                if (selectedHandler is not null)
+                {
+                    return selectedHandler;
+                }
+            }
+
+            _output.WriteLine("Failed: Unknown format selection.");
+            _output.WriteLine();
         }
+    }
+
+    private static bool IsExitCommand(string rawInput)
+    {
+        return ExitCommands.Contains(rawInput.Trim(), StringComparer.OrdinalIgnoreCase);
     }
 }

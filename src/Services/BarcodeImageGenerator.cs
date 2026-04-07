@@ -5,42 +5,43 @@ namespace BarcodeGeneratorCli.Services;
 
 public sealed class BarcodeImageGenerator
 {
-    private static readonly string[] PreferredTypefaceFamilies =
-    [
-        "OCR-B",
-        "OCR B",
-        "OCRB",
-        "OCR B Std",
-        "OCRB Std",
-        "Arial",
-        "Segoe UI",
-        "Helvetica",
-        "Liberation Sans"
-    ];
-
-    private readonly Ean13SymbolLayoutFactory _layoutFactory;
+    private readonly IReadOnlyDictionary<BarcodeKind, IBarcodeRenderer> _renderers;
 
     public BarcodeImageGenerator()
-        : this(new Ean13SymbolLayoutFactory())
+        : this(new IBarcodeRenderer[]
+        {
+            new Ean13BarcodeRenderer(),
+            new Code128BarcodeRenderer()
+        })
     {
     }
 
-    public BarcodeImageGenerator(Ean13SymbolLayoutFactory layoutFactory)
+    public BarcodeImageGenerator(params IBarcodeRenderer[] renderers)
+        : this((IEnumerable<IBarcodeRenderer>)renderers)
     {
-        _layoutFactory = layoutFactory;
+    }
+
+    public BarcodeImageGenerator(IEnumerable<IBarcodeRenderer> renderers)
+    {
+        _renderers = renderers.ToDictionary(renderer => renderer.Kind);
     }
 
     public string Generate(string ean13Code, string outputDirectory)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(ean13Code);
+        return Generate(BarcodeKind.Ean13, ean13Code, outputDirectory);
+    }
+
+    public string Generate(BarcodeKind kind, string content, string outputDirectory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(content);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
 
-        var layout = _layoutFactory.Create(ean13Code);
+        var renderer = ResolveRenderer(kind);
 
-        var fileName = $"ean13-{ean13Code}-{DateTime.Now:yyyyMMdd-HHmmss}.png";
+        var fileName = $"{renderer.FileNamePrefix}-{SanitizeFileNameSegment(content)}-{DateTime.Now:yyyyMMdd-HHmmss}.png";
         var outputPath = Path.Combine(outputDirectory, fileName);
 
-        using var barcodeBitmap = CreateBarcodeBitmap(layout);
+        using var barcodeBitmap = renderer.Render(content);
         using var image = SKImage.FromBitmap(barcodeBitmap);
         using var data = image.Encode(SKEncodedImageFormat.Png, 100);
         using var stream = File.Open(outputPath, FileMode.Create, FileAccess.Write, FileShare.None);
@@ -49,103 +50,35 @@ public sealed class BarcodeImageGenerator
         return outputPath;
     }
 
-    private static SKBitmap CreateBarcodeBitmap(Ean13SymbolLayout layout)
+    private IBarcodeRenderer ResolveRenderer(BarcodeKind kind)
     {
-        var bitmap = new SKBitmap(layout.TotalWidthPixels, layout.TotalHeightPixels);
-
-        using var canvas = new SKCanvas(bitmap);
-        canvas.Clear(SKColors.White);
-
-        using var barPaint = new SKPaint
+        if (_renderers.TryGetValue(kind, out var renderer))
         {
-            Color = SKColors.Black,
-            IsAntialias = false,
-            Style = SKPaintStyle.Fill
-        };
-
-        using var textPaint = new SKPaint
-        {
-            Color = SKColors.Black,
-            IsAntialias = true
-        };
-
-        using var textTypeface = ResolveTextTypeface();
-        using var textFont = new SKFont(textTypeface, layout.TextHeightModules * layout.ModuleWidthPixels * 0.72f);
-
-        DrawBarcode(canvas, barPaint, textPaint, textFont, layout);
-        return bitmap;
-    }
-
-    private static void DrawBarcode(SKCanvas canvas, SKPaint barPaint, SKPaint textPaint, SKFont textFont, Ean13SymbolLayout layout)
-    {
-        var moduleWidth = layout.ModuleWidthPixels;
-        var barTop = layout.TopMarginModules * moduleWidth;
-        var dataBarBottom = barTop + (layout.NormalBarHeightModules * moduleWidth);
-        var guardBarBottom = dataBarBottom + (layout.GuardExtensionModules * moduleWidth);
-
-        for (var bodyModuleIndex = 0; bodyModuleIndex < layout.BodyPattern.Length; bodyModuleIndex++)
-        {
-            if (layout.BodyPattern[bodyModuleIndex] == '1')
-            {
-                var x = (layout.QuietZoneLeftModules + bodyModuleIndex) * moduleWidth;
-                var barBottom = layout.IsGuardBarModule(bodyModuleIndex) ? guardBarBottom : dataBarBottom;
-                canvas.DrawRect(x, barTop, moduleWidth, barBottom - barTop, barPaint);
-            }
+            return renderer;
         }
 
-        DrawHumanReadableText(canvas, textPaint, textFont, layout, guardBarBottom);
+        throw new InvalidOperationException($"No renderer is registered for {kind}.");
     }
 
-    private static void DrawHumanReadableText(SKCanvas canvas, SKPaint textPaint, SKFont textFont, Ean13SymbolLayout layout, int guardBarBottom)
+    private static string SanitizeFileNameSegment(string value)
     {
-        var metrics = textFont.Metrics;
-        var baseline = guardBarBottom + (layout.TextGapModules * layout.ModuleWidthPixels) - metrics.Ascent;
+        var sanitizedCharacters = value
+            .Trim()
+            .Select(character => char.IsLetterOrDigit(character) || character is '-' or '_' ? character : '-')
+            .ToArray();
 
-        DrawCenteredTextInZone(canvas, textPaint, textFont, layout.FirstDigit, baseline);
-        DrawCenteredTextInZone(canvas, textPaint, textFont, layout.LeftDigits, baseline);
-        DrawCenteredTextInZone(canvas, textPaint, textFont, layout.RightDigits, baseline);
-    }
+        var sanitized = string.Join(
+            '-',
+            new string(sanitizedCharacters)
+                .Split('-', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
 
-    private static void DrawCenteredTextInZone(SKCanvas canvas, SKPaint textPaint, SKFont textFont, Ean13TextPlacement placement, float baseline)
-    {
-        var zoneLeft = placement.StartModule * Ean13SymbolLayout.DefaultModuleWidthPixels;
-        var zoneWidth = placement.WidthModules * Ean13SymbolLayout.DefaultModuleWidthPixels;
-        var textWidth = MeasureTextWidth(textFont, textPaint, placement.Text);
-        var textLeft = zoneLeft + ((zoneWidth - textWidth) / 2f);
-
-        canvas.DrawText(placement.Text, textLeft, baseline, SKTextAlign.Left, textFont, textPaint);
-    }
-
-    private static float MeasureTextWidth(SKFont textFont, SKPaint textPaint, string text)
-    {
-        textFont.MeasureText(text, out var bounds, textPaint);
-        return bounds.Width;
-    }
-
-    private static SKTypeface ResolveTextTypeface()
-    {
-        foreach (var familyName in PreferredTypefaceFamilies)
+        if (string.IsNullOrWhiteSpace(sanitized))
         {
-            var typeface = SKTypeface.FromFamilyName(familyName);
-            if (typeface is null)
-            {
-                continue;
-            }
-
-            if (familyName.StartsWith("OCR", StringComparison.OrdinalIgnoreCase))
-            {
-                if (typeface.FamilyName.Contains("OCR", StringComparison.OrdinalIgnoreCase))
-                {
-                    return typeface;
-                }
-
-                typeface.Dispose();
-                continue;
-            }
-
-            return typeface;
+            return "barcode";
         }
 
-        return SKTypeface.Default;
+        return sanitized.Length <= 48
+            ? sanitized
+            : sanitized[..48];
     }
 }

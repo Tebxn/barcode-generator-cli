@@ -98,6 +98,35 @@ public sealed class BarcodeImageGeneratorTests
         }
     }
 
+    [Fact]
+    public void Generate_WithCode128Content_CreatesBarcodeImageAndSanitizedFileName()
+    {
+        const string content = "ABC:123/45?";
+        var outputDirectory = Path.Combine(Path.GetTempPath(), $"barcode-generator-cli-tests-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(outputDirectory);
+
+        try
+        {
+            var imagePath = _generator.Generate(BarcodeKind.Code128, content, outputDirectory);
+            using var bitmap = SKBitmap.Decode(imagePath);
+
+            Assert.NotNull(bitmap);
+            Assert.True(bitmap!.Width > 0);
+            Assert.True(bitmap.Height > 0);
+            Assert.StartsWith("code128-", Path.GetFileName(imagePath), StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(':', Path.GetFileName(imagePath));
+            Assert.DoesNotContain('/', Path.GetFileName(imagePath));
+            Assert.DoesNotContain('?', Path.GetFileName(imagePath));
+        }
+        finally
+        {
+            if (Directory.Exists(outputDirectory))
+            {
+                Directory.Delete(outputDirectory, recursive: true);
+            }
+        }
+    }
+
     private static int FindBottomBlackPixel(SKBitmap bitmap, int x, int maxY)
     {
         for (var y = Math.Min(maxY, bitmap.Height) - 1; y >= 0; y--)
